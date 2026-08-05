@@ -2,130 +2,55 @@ name: Build R68S Firmware
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/build-r68s.yml'
-      - 'r68s.config'
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: Build FastRhino R68S
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Setup environment
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo -E apt-mark hold grub-efi-amd64-signed
-          sudo -E apt update
-          sudo -E apt -y purge azure-cli* docker* ghc* zulu* llvm* firefox google* dotnet* powershell* openjdk* mysql* php* mongodb* snap*
-          sudo -E apt -y full-upgrade
-          sudo -E apt -y install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler flex gawk gcc-multilib g++-multilib gettext genisoimage git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool llvm lrzsz ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-          sudo -E systemctl daemon-reload
-          sudo -E apt -y autoremove --purge
-          sudo -E apt clean
-          sudo -E timedatectl set-timezone "Asia/Shanghai"
-
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          swap-storage: true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo docker image prune --all --force
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "Asia/Shanghai"
 
       - name: Update feeds
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Generate config for R68S
+      - name: Load config and download
         run: |
-          # Set target to Rockchip ARMv8
-          cat > .config << 'EOF'
-          CONFIG_TARGET_rockchip=y
-          CONFIG_TARGET_rockchip_armv8=y
-          CONFIG_TARGET_MULTI_PROFILE=y
-          EOF
+          cp r68s.config .config
           make defconfig
-
-          # Ensure IPv6 support is enabled (should be default in LEDE)
-          echo "CONFIG_PACKAGE_odhcpd-ipv6only=y" >> .config
-          echo "CONFIG_PACKAGE_odhcp6c=y" >> .config
-          echo "CONFIG_PACKAGE_ipv6helper=y" >> .config
-
-          # User's essential packages
-          cat >> .config << 'PACKAGES'
-          CONFIG_PACKAGE_luci-app-ddns=y
-          CONFIG_PACKAGE_luci-app-upnp=y
-          CONFIG_PACKAGE_luci-app-turboacc=y
-          CONFIG_PACKAGE_luci-app-wol=y
-          CONFIG_PACKAGE_luci-app-nlbwmon=y
-          CONFIG_PACKAGE_luci-app-vlmcsd=y
-          CONFIG_PACKAGE_luci-app-autoreboot=y
-          CONFIG_PACKAGE_luci-app-filetransfer=y
-          CONFIG_PACKAGE_luci-app-arpbind=y
-          CONFIG_PACKAGE_luci-app-vsftpd=y
-          CONFIG_PACKAGE_luci-app-firewall=y
-          CONFIG_PACKAGE_openssh-sftp-server=y
-          CONFIG_PACKAGE_curl=y
-          CONFIG_PACKAGE_htop=y
-          CONFIG_PACKAGE_nmap=y
-          CONFIG_PACKAGE_wget-ssl=y
-          CONFIG_PACKAGE_bash=y
-          CONFIG_PACKAGE_unzip=y
-          CONFIG_PACKAGE_haveged=y
-          CONFIG_PACKAGE_block-mount=y
-          CONFIG_PACKAGE_usb-modeswitch=y
-          PACKAGES
-
-          # Resolve dependencies
-          make defconfig
-
-          # CRITICAL: defconfig picks the first device as default on multi-profile targets.
-          # Replace it with R68S. This must be the LAST config change.
-          sed -i '/^CONFIG_TARGET_DEVICE_rockchip_armv8_.*=y$/{
-            s/^/# /
-            s/=y$/ is not set/
-          }' .config
-          echo "CONFIG_TARGET_DEVICE_rockchip_armv8_fastrhino_r68s=y" >> .config
-
-      - name: Verify device selection
-        run: |
-          echo "=== Selected device ==="
-          grep 'CONFIG_TARGET_DEVICE_rockchip_armv8_.*=y' .config || echo "ERROR: No device selected!"
-          echo "=== Target ==="
-          grep -E 'CONFIG_TARGET_(rockchip=|MULTI|ALL)' .config
-
-      - name: Download packages
-        run: make download -j16
+          make download -j8
+          find dl -size -1024c -exec rm -f {} \;
 
       - name: Compile firmware
         run: |
-          make -j$(nproc) || make -j1 V=s
-          echo "======================="
-          echo "Build output:"
-          echo "======================="
-          ls -la bin/targets/rockchip/armv8/
+          make -j$(nproc) || make -j1 || make -j1 V=s
+          echo "=== Build output ==="
+          ls -lh bin/targets/rockchip/armv8/
 
       - name: Upload firmware to release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: r68s-${{ github.run_number }}
-          name: "R68S Firmware Build #${{ github.run_number }}"
+          name: "R68S Build #${{ github.run_number }}"
           files: |
             bin/targets/rockchip/armv8/*sysupgrade*
             bin/targets/rockchip/armv8/*.img.gz
-          draft: false
-          prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
